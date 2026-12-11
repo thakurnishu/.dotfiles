@@ -103,6 +103,10 @@ in
     grpcurl
     hugo
 
+    # `cargo install mdbook` equivalent, taken from nixpkgs instead so it does
+    # not depend on a rustup toolchain being initialised.
+    mdbook
+
     # --- containers -------------------------------------------------------
     # macOS has no native Docker daemon. colima provides the Linux VM;
     # start it with `colima start` before using docker or kind.
