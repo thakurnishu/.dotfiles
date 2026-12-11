@@ -48,6 +48,77 @@ realpath_() {
         || python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$1"
 }
 
+# ----------------------------------------------------- evaluate once -------
+# Evaluating this flake costs ~3s, and `check` used to pay it FOUR times:
+# build and pending ran the identical `nix build`, then links and drift each
+# ran their own `nix eval`. Nix does cache flake evaluations -- but only for a
+# CLEAN git tree. With uncommitted changes the cache is skipped, so all four
+# were cold. (Measured here: 3.6s then 3.1s for the same eval, i.e. no reuse.)
+#
+# So evaluate once and keep everything the subcommands need:
+#   SYS_DRV     the system derivation. `nix build "$SYS_DRV^out"` then
+#               REALISES the closure WITHOUT evaluating again -- that is the
+#               whole trick, and why build no longer needs its own eval.
+#   SYS_OUT     where it lands, for the pending/switch comparison. Note this
+#               comes from evaluation, so it is the path the repo WOULD
+#               produce -- true whether or not it has been realised, which is
+#               exactly the question "is a switch pending?" asks.
+#   HM_FILES    home-manager's deployed-file list, for `links`.
+#   BREW_CASKS  the declared cask list, for `drift`.
+#
+# Lazy and run-scoped on purpose: `driver.sh links` on its own still works,
+# and nothing is cached to disk where it would go stale between runs.
+EVAL_DONE=0
+EVAL_OK=0
+SYS_DRV=""
+SYS_OUT=""
+HM_FILES=""
+BREW_CASKS=""
+
+eval_once() {
+    [[ $EVAL_DONE -eq 1 ]] && return $(( 1 - EVAL_OK ))
+    EVAL_DONE=1
+
+    # One --apply over the whole darwinConfiguration. Asking nix for the file
+    # and cask lists (rather than hardcoding them) is deliberate and predates
+    # this change: a hardcoded list silently rots as the modules grow.
+    local expr json parsed f c
+    expr="d: {
+      drv   = d.system.drvPath;
+      out   = d.system.outPath;
+      files = builtins.map (x: x.target) (builtins.attrValues
+                d.config.home-manager.users.\"$USER_NAME\".home.file);
+      casks = builtins.map (x: if builtins.isString x then x else x.name or \"\")
+                d.config.homebrew.casks;
+    }"
+    json=$(cd "$REPO" && nix eval --json "$ATTR" --apply "$expr" 2>/dev/null)
+    [[ -n "$json" ]] || return 1
+
+    # \x1f (unit separator) joins each list: it cannot occur in a store path
+    # or a cask name, so it is safe where a space or newline would not be.
+    parsed=$(printf '%s' "$json" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(d["drv"])
+print(d["out"])
+print("\x1f".join(d["files"]))
+print("\x1f".join(x for x in d["casks"] if x))
+' 2>/dev/null) || return 1
+
+    {
+        IFS= read -r SYS_DRV
+        IFS= read -r SYS_OUT
+        IFS= read -r f
+        IFS= read -r c
+    } <<< "$parsed"
+    [[ -n "$SYS_DRV" && -n "$SYS_OUT" ]] || return 1
+    HM_FILES=${f//$'\x1f'/$'\n'}
+    BREW_CASKS=${c//$'\x1f'/$'\n'}
+
+    EVAL_OK=1
+    return 0
+}
+
 # ---------------------------------------------------------------- lint -----
 # Syntax-only. Catches the class of error that would otherwise brick a shell
 # or the WM *after* a successful switch -- nix happily deploys a .zshrc with a
@@ -93,16 +164,20 @@ cmd_lint() {
 # No sudo: this only realises the closure, it does not activate it.
 cmd_build() {
     head_ "build"
-    local out
-    if out=$(cd "$REPO" && nix build --no-link --print-out-paths \
-             "$ATTR.system" 2>/dev/null); then
+    if ! eval_once; then
+        fail "evaluation failed -- rerun to see the error:"
+        echo "       cd $REPO && nix eval --raw $ATTR.system.drvPath"
+        (cd "$REPO" && nix eval --raw "$ATTR.system.drvPath" 2>&1 | tail -20)
+        return
+    fi
+    if (cd "$REPO" && nix build --no-link "$SYS_DRV^out" >/dev/null 2>&1); then
         pass "system closure builds"
-        echo "       $out"
-        echo "$out"  >"${TMPDIR:-/tmp}/dotfiles-built-system"
+        echo "       $SYS_OUT"
+        echo "$SYS_OUT" >"${TMPDIR:-/tmp}/dotfiles-built-system"
     else
         fail "build failed -- rerun to see the error:"
         echo "       cd $REPO && nix build $ATTR.system"
-        (cd "$REPO" && nix build --no-link "$ATTR.system" 2>&1 | tail -20)
+        (cd "$REPO" && nix build --no-link "$SYS_DRV^out" 2>&1 | tail -20)
     fi
 }
 
@@ -111,21 +186,19 @@ cmd_build() {
 # that was never deployed. Compares the built closure to the live one.
 cmd_pending() {
     head_ "pending switch?"
-    local built current
-    built=$(cd "$REPO" && nix build --no-link --print-out-paths \
-            "$ATTR.system" 2>/dev/null)
-    current=$(realpath_ /run/current-system)
-
-    if [[ -z "$built" ]]; then
-        fail "cannot build; see 'build'"
+    local current
+    if ! eval_once; then
+        fail "cannot evaluate; see 'build'"
         return
     fi
-    if [[ "$built" == "$current" ]]; then
+    current=$(realpath_ /run/current-system)
+
+    if [[ "$SYS_OUT" == "$current" ]]; then
         pass "live system matches the repo -- nothing to switch"
     else
         fail "repo differs from the running system. Apply with:"
         echo "       sudo darwin-rebuild switch --flake $FLAKE"
-        echo "       built:   $built"
+        echo "       built:   $SYS_OUT"
         echo "       current: $current"
     fi
 }
@@ -141,12 +214,7 @@ cmd_pending() {
 # read-only store path makes those saves fail.
 cmd_links() {
     head_ "deployed symlinks"
-    local json
-    json=$(cd "$REPO" && nix eval --json \
-        "$ATTR.config.home-manager.users.$USER_NAME.home.file" \
-        --apply 'fs: builtins.map (f: f.target) (builtins.attrValues fs)' \
-        2>/dev/null)
-    if [[ -z "$json" ]]; then
+    if ! eval_once; then
         fail "could not read the file map from nix"
         return
     fi
@@ -184,7 +252,7 @@ cmd_links() {
                 ;;
             *)  fail "$t resolves outside both the store and the repo: $real";;
         esac
-    done < <(echo "$json" | python3 -c 'import json,sys;[print(x) for x in json.load(sys.stdin)]')
+    done <<< "$HM_FILES"
 }
 
 # --------------------------------------------------------------- stale -----
@@ -226,9 +294,12 @@ cmd_drift() {
         warn "brew not found; skipping"
         return
     fi
+    if ! eval_once; then
+        fail "could not read the declared casks from nix"
+        return
+    fi
     local declared installed
-    declared=$(cd "$REPO" && nix eval --json "$ATTR.config.homebrew.casks" 2>/dev/null \
-        | python3 -c 'import json,sys;[print(x if isinstance(x,str) else x.get("name","")) for x in json.load(sys.stdin)]' | sort)
+    declared=$(printf '%s\n' "$BREW_CASKS" | sort)
     installed=$("$BREW" list --cask 2>/dev/null | sort)
 
     local missing extra
@@ -398,12 +469,11 @@ cmd_doctor() {
 # Falls back to printing the command if authentication does not happen.
 cmd_switch() {
     head_ "apply"
-    local built current
-    built=$(cd "$REPO" && nix build --no-link --print-out-paths \
-            "$ATTR.system" 2>/dev/null)
+    local current
+    eval_once
     current=$(realpath_ /run/current-system)
 
-    if [[ -n "$built" && "$built" == "$current" && "${2:-}" != "force" ]]; then
+    if [[ -n "$SYS_OUT" && "$SYS_OUT" == "$current" && "${2:-}" != "force" ]]; then
         pass "already applied -- nothing to switch"
         echo "       (re-apply anyway with: $(basename "$0") switch force)"
         return 0
