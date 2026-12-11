@@ -1,3 +1,14 @@
 # Nested git worktrees for feature branches. Ignored so a dirty `nix build`
 # does not copy an entire second checkout into the store.
 .claude/worktrees/
+
+# Claude Code's skill-sync cache. Anthropic's built-in skills, pulled down
+# from the account into ~/.claude/skills -- which is an out-of-store symlink
+# to dotfiles/claude/skills, so the sync writes straight into this repo.
+#
+# Not ours and not committable: every skill ships a LICENSE.txt reading
+# "(c) 2025 Anthropic, PBC. All rights reserved", governed by the Anthropic
+# terms rather than an open licence, and THIS REPO IS PUBLIC. It is also
+# machine state -- regenerated each sync round, under an account-specific
+# UUID path that means nothing on another machine.
+dotfiles/claude/skills/synced/
