@@ -332,8 +332,6 @@ in
     wget
     bash-completion
 
-    tesseract
-
     # Reaching a port by hand (`telnet host 5432`). See the let-binding above
     # for why this is not plain `inetutils`.
     telnet
