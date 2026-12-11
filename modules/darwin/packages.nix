@@ -155,6 +155,8 @@ in
     docker
     docker-compose
 
+    crane
+
     # --- kubernetes -------------------------------------------------------
     kubectl
     # Cluster TUI. Not optional the way the other kube tools are: the `tools`
@@ -164,6 +166,7 @@ in
     kind
     kubebuilder
     fluxcd
+    argocd
     talosctl
     # Cluster backup/restore. CLI only -- the server-side component still has
     # to be installed into each cluster with `velero install`.
@@ -282,6 +285,8 @@ in
     # tmux status-right runs #(pomo)
     pomo
 
+    ffmpeg
+
     # --- shell ------------------------------------------------------------
     # Replaces the bash PROMPT_COMMAND/PS1 and oh-my-zsh.
     starship
@@ -326,6 +331,8 @@ in
     # for.
     wget
     bash-completion
+
+    tesseract
 
     # Reaching a port by hand (`telnet host 5432`). See the let-binding above
     # for why this is not plain `inetutils`.
