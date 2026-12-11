@@ -28,6 +28,32 @@
 #              its harness tab is only a picker and dropping you there would
 #              force a harness choice before you have done anything.
 #
+# The harness is a PANE, not a tab. The terminal tab is split 60/40 -- shell on
+# the left, harness on the right -- and lazygit follows as tab 2. This is the
+# default, and every existing space was converted to it.
+#
+# To go back to a harness TAB, create the opt-out file:
+#
+#   touch ~/.local/state/herdr/harness-as-tab
+#
+# Default-on rather than opt-in BECAUSE that file is machine-local state and
+# is not tracked in this repo: a fresh install, or a cleared state directory,
+# would otherwise silently start building the old shape while every space on
+# the machine used the new one. The escape hatch has to be the rare case.
+#
+# A file rather than an env var -- these scripts are launched by herdr
+# keybindings, which do not inherit the shell you set a variable in, so an env
+# toggle would appear to do nothing. Not a config.toml key either: herdr owns
+# that file's schema and rejects unknown ones.
+#
+# The harness lives in ONE place, never both. Two harness panes in one worktree
+# space would mean `herdr agent start` running twice against the same checkout
+# -- two agents editing one set of files.
+#
+# Tab numbers: lazygit is prefix+2 in a space built this way, but prefix+3 in
+# the spaces that were retrofitted by moving an existing harness pane, because
+# herdr does not renumber the tabs that remain.
+#
 # The shape itself no longer differs. A space used to also get a gh-dash tab
 # (repo spaces only) and a `hunk diff --watch` tab (everywhere); both were
 # dropped -- four or five tool tabs per space meant most of them were never
@@ -93,6 +119,29 @@ make_tab() {
     printf '%s %s\n' "$t" "$p"
 }
 
+# Returns the pane_id of the given tab's first pane. `tab get` does NOT carry
+# one -- it reports pane_count and nothing else -- so go via the workspace's
+# pane list and filter on tab_id.
+pane_of_tab() {
+    local want=$1
+    herdr pane list --workspace "$ws" 2>/dev/null | python3 -c '
+import json, sys
+want = sys.argv[1]
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for pane in d.get("result", {}).get("panes", []):
+    if pane.get("tab_id") == want:
+        print(pane["pane_id"])
+        break
+' "$want" 2>/dev/null
+}
+
+TAB_FLAG="${HERDR_HARNESS_AS_TAB_FLAG:-${XDG_STATE_HOME:-$HOME/.local/state}/herdr/harness-as-tab}"
+split_harness=1
+[[ -e $TAB_FLAG ]] && split_harness=0
+
 is_worktree=0
 [[ -n ${branch:-} ]] && is_worktree=1
 
@@ -101,8 +150,25 @@ is_worktree=0
 # --- harness, always, and always at slot 2 --------------------------------
 # Created FIRST so it lands next to terminal: tabs append, so creation order
 # is tab order.
-htab='' hpane='' ctx='' start_out='' start_args=()
-read -r htab hpane < <(make_tab harness) || true
+htab='' hpane='' ctx='' start_out='' start_args=() tpane=''
+if [[ $split_harness -eq 1 && -n $tab1 ]]; then
+    tpane=$(pane_of_tab "$tab1")
+    if [[ -n ${tpane:-} ]]; then
+        # 0.6 = the TERMINAL's share; ratio is the first/left pane's
+        # fraction. The harness gets the remaining 40%, which is enough for a
+        # TUI agent while leaving the shell the wider half.
+        hpane=$(herdr pane split "$tpane" --direction right --ratio 0.6 \
+            --cwd "$cwd" 2>/dev/null | jget result pane pane_id)
+        [[ -n ${hpane:-} ]] && htab=$tab1
+    fi
+    # Falling back to a tab beats a space with no harness at all.
+    [[ -n ${hpane:-} ]] \
+        && log "harness split into $tab1 as $hpane" \
+        || log "split failed (tab=$tab1 pane=${tpane:-none}); falling back to a tab"
+fi
+if [[ -z ${hpane:-} ]]; then
+    read -r htab hpane < <(make_tab harness) || true
+fi
 if [[ -n ${hpane:-} ]]; then
     if [[ -n ${kind:-} && $is_worktree -eq 1 ]]; then
         # feat/vault-rotation -> vault-rotation, so several worktrees of one
@@ -175,9 +241,12 @@ fi
 # test: it is also true in subdirectories and in worktree checkouts, where
 # `.git` is a file or absent entirely.
 #
-# Order is muscle memory, so treat it as fixed: terminal, harness, lazygit sit
-# at prefix+1..3 in every space. Anything added later goes on the END, after
-# lazygit, so those three numbers never move.
+# Order is muscle memory, so treat it as fixed. With the split flag on, the
+# harness is a PANE of tab 1 and lazygit is tab 2; with it off, tabs run
+# terminal, harness, lazygit at prefix+1..3. Either way lazygit is LAST, so
+# anything added later goes on the END, after it, and the numbers before it
+# never move. Spaces retrofitted by moving an existing harness pane keep
+# whatever numbering they already had -- lazygit stays at 3 there.
 specs=()
 if git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     specs+=("lazygit:lazygit")
@@ -196,9 +265,15 @@ done
 # --- land somewhere useful -------------------------------------------------
 if [[ $is_worktree -eq 1 && -n ${htab:-} ]]; then
     herdr tab focus "$htab" >/dev/null 2>&1
+    # In split mode the harness shares tab1, so focusing the tab is not
+    # enough -- a fresh split is not focused (observed: "focused": false on
+    # the pane split returns). Step right from the terminal pane into it.
+    if [[ $split_harness -eq 1 && -n ${tpane:-} && -n ${hpane:-} ]]; then
+        herdr pane focus --pane "$tpane" --direction right >/dev/null 2>&1
+    fi
 elif [[ -n $tab1 ]]; then
     herdr tab focus "$tab1" >/dev/null 2>&1
 fi
 
-log "laid out ws=$ws cwd=$cwd worktree=$is_worktree kind='${kind:-}' context=${extra:+yes} tabs=$((1 + ${#specs[@]}))"
+log "laid out ws=$ws cwd=$cwd worktree=$is_worktree kind='${kind:-}' context=${extra:+yes} split=$split_harness tabs=$((1 + ${#specs[@]} + (1 - split_harness)))"
 exit 0

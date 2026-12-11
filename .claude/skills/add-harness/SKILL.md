@@ -1,14 +1,22 @@
 ---
 name: add-harness
-description: Add a new agent CLI (claude, codex, opencode, gemini, amp, droid, ...) as a pickable harness in the herdr "harness" tab, wired for state detection and conversation resume. Use when asked to add/install a new agent CLI or coding agent to this machine, to make a harness appear in the prefix+shift+a picker, when a harness starts but the sidebar shows no agent state, or when switching to a harness and back loses the conversation.
+description: Add a new agent CLI (claude, codex, opencode, gemini, amp, droid, ...) as a pickable harness in the herdr harness pane, wired for state detection and conversation resume. Use when asked to add/install a new agent CLI or coding agent to this machine, to make a harness appear in the prefix+shift+a picker, when a harness starts but the sidebar shows no agent state, or when switching to a harness and back loses the conversation.
 ---
 
 # Adding a harness
 
-A **harness** is the agent CLI that the `harness` tab becomes. The tab runs
+A **harness** is the agent CLI that the harness PANE becomes. That pane runs
 `~/.local/bin/harness`, which offers whatever is installed and `exec`s your
 choice, so quitting drops you back at a shell where running `harness` again
 picks a different one.
+
+It is a pane, not a tab. `herdr-space-layout` splits the terminal tab 60/40
+and puts the harness in the right-hand half. That is the default; the old
+`1:terminal 2:harness 3:lazygit` shape is an opt-out,
+`touch ~/.local/state/herdr/harness-as-tab`. Nothing in THIS skill depends on
+which shape is live -- detection and resume are per-pane -- but do not go
+looking for a tab labelled `harness` to verify your work: find the pane with
+`herdr agent list`.
 
 Three separate systems have to agree about the name, and each one fails
 differently when it does not:
@@ -204,7 +212,7 @@ so check the **content** comes back:
 | `dotfiles/.local/bin/harness` | discovery, picker, session memory, `exec` |
 | `dotfiles/.local/bin/herdr-harness-switch` | `prefix+shift+a`: record → signal → relaunch |
 | `dotfiles/herdr/config.toml` | the `prefix+shift+a` binding |
-| `dotfiles/.local/bin/herdr-sessionizer` | creates the `harness` tab in new spaces |
+| `dotfiles/.local/bin/herdr-sessionizer` | creates new spaces; `herdr-space-layout` makes the harness pane |
 | `dotfiles/.local/bin/herdr-worktreeizer` | same for worktree spaces, and starts a NAMED agent pre-seeded with the branch context |
 | `modules/home/default.nix` | installs the scripts; runs `herdr integration install` |
 | `modules/darwin/packages.nix` | the CLIs themselves |

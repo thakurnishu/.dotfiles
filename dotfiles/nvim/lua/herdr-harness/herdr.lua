@@ -31,6 +31,61 @@ function M.workspace_id()
   return vim.env.HERDR_WORKSPACE_ID
 end
 
+-- herdr exports BOTH of these into every pane it spawns, which is what makes
+-- the split layout resolvable at all. Do NOT substitute `herdr pane current`:
+-- that reports the FOCUSED pane, and nvim is frequently not it -- you send from
+-- the editor precisely while looking at something else.
+function M.pane_id()
+  return vim.env.HERDR_PANE_ID
+end
+
+function M.tab_id()
+  return vim.env.HERDR_TAB_ID
+end
+
+--- Panes sharing nvim's own tab, excluding nvim's own pane.
+--- Empty in the classic layout (terminal/harness/lazygit are one pane each);
+--- non-empty when the harness is split into the terminal tab.
+function M.siblings()
+  local me, tab = M.pane_id(), M.tab_id()
+  if not tab then
+    return {}
+  end
+  local out = {}
+  for _, pane in ipairs(M.panes()) do
+    if pane.tab_id == tab and pane.pane_id ~= me then
+      table.insert(out, pane)
+    end
+  end
+  return out
+end
+
+--- Focus a specific pane in nvim's own tab.
+--- herdr has no "focus pane X" -- `pane focus` only steps to a NEIGHBOUR by
+--- direction. So ask `pane neighbor`, which is read-only, which direction
+--- actually lands on the target, and only then move. Probing by focusing in
+--- each direction until it sticks would drag focus through whatever else is in
+--- the tab on the way.
+function M.focus_pane(pane_id)
+  local me = M.pane_id()
+  if not me or not pane_id or me == pane_id then
+    return false
+  end
+  -- M.run_json / M.run, not the bare locals: those are declared further down
+  -- this file, so at the point this function BODY is compiled they are not in
+  -- scope and the names resolve to nil globals. Going through the module table
+  -- defers the lookup to call time, when both exist.
+  for _, dir in ipairs({ "right", "left", "down", "up" }) do
+    local result = M.run_json({ "pane", "neighbor", "--pane", me, "--direction", dir })
+    local n = result and result.neighbor
+    if n and n.neighbor_pane_id == pane_id then
+      M.run({ "pane", "focus", "--pane", me, "--direction", dir })
+      return true
+    end
+  end
+  return false
+end
+
 -- A list, not a string: vim.fn.system with a list skips the shell entirely, so
 -- payloads with quotes, newlines and $ need no escaping.
 local function run(args)

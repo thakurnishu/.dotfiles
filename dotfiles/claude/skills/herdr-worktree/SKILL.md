@@ -1,6 +1,6 @@
 ---
 name: herdr-worktree
-description: Create or open a git-worktree-backed herdr workspace so an agent gets its own isolated checkout of a branch, laid out as terminal / harness / lazygit tabs, and bind your own session to that checkout with EnterWorktree. Use when the user asks to work on a branch in a separate workspace, to spin up an isolated checkout, to open an existing worktree as a space, when parallel work on two branches of one repo would otherwise collide in a single checkout, or when you need to reach the agent running in another herdr space. Requires running inside herdr (HERDR_ENV=1).
+description: Create or open a git-worktree-backed herdr workspace so an agent gets its own isolated checkout of a branch, laid out as a terminal tab split 60/40 with the harness beside it plus a lazygit tab, and bind your own session to that checkout with EnterWorktree. Use when the user asks to work on a branch in a separate workspace, to spin up an isolated checkout, to open an existing worktree as a space, when parallel work on two branches of one repo would otherwise collide in a single checkout, or when you need to reach the agent running in another herdr space. Requires running inside herdr (HERDR_ENV=1).
 ---
 
 # herdr worktree spaces
@@ -176,7 +176,7 @@ gets the original brief and the handover in one read.
 ## Ask which harness BEFORE you create the space
 
 The harness is not a detail you can fix afterwards. `herdr-space-layout` starts
-the chosen agent in the harness tab with the branch context as its opening
+the chosen agent in the harness pane with the branch context as its opening
 prompt, so the choice is baked in at creation time — changing your mind later
 means `prefix+shift+a` in that space, which ends the running agent's process.
 
@@ -389,29 +389,81 @@ Passing an empty `--workspace` is not harmless — herdr answers with no source
 repo, which surfaces as a confusing "not inside a git repository" while sitting
 in a perfectly good one.
 
-## Laying out tabs
+## The shape of a space
 
-You almost certainly do not need to. `herdr-worktreeizer` calls
+You almost certainly do not need to build one. `herdr-worktreeizer` calls
 `herdr-space-layout`, which is the ONE place that decides what a space looks
-like -- shared with `herdr-sessionizer` so the two cannot drift. A worktree
-space comes out as:
+like -- shared with `herdr-sessionizer` so the two cannot drift.
+
+**The harness is a PANE, not a tab.** A worktree space comes out as:
 
 ```
-1:terminal | 2:harness | 3:lazygit
+tab 1 terminal        tab 2 lazygit
++-----------------+-------------+
+| shell / nvim    | harness     |
+|      60%        |    40%      |
++-----------------+-------------+
 ```
 
-and lands on **harness**, whose agent is named after the branch's last segment
-(`feat/vault-rotation` -> `vault-rotation`) and opens with the branch and
-checkout already in its prompt, plus whatever `--context` added.
-`--harness <kind>` picks which one without prompting — pass the answer from the
-question above; without a TTY the picker is skipped and the menu is left in the
-pane.
+The harness shares the terminal tab as a right-hand split at ratio **0.6**
+(ratio is the LEFT pane's share). Its agent is named after the branch's last
+segment (`feat/vault-rotation` -> `vault-rotation`) and opens with the branch
+and checkout in its prompt, plus whatever `--context` added. The space lands on
+the harness pane. `--harness <kind>` picks which one without prompting; without
+a TTY the picker is skipped and the menu is left in the pane.
 
-Three tabs, in every space, repo or worktree. A space used to also get a
-gh-dash tab and a `hunk diff --watch` tab; both were dropped, so do not add
-them back by hand and do not tell the user to expect them. `gh-dash-session`
-is still installed, so offer it as a command to run when PRs are the actual
-question.
+This is the default. The escape hatch is an opt-OUT file, applied without a
+rebuild:
+
+```bash
+touch ~/.local/state/herdr/harness-as-tab   # -> back to 1:terminal 2:harness 3:lazygit
+rm    ~/.local/state/herdr/harness-as-tab   # -> the split (default)
+```
+
+Opt-out rather than opt-in because that file is machine-local state and is not
+tracked in the repo: a fresh install would otherwise silently build the old
+shape. A FILE, not an env var: these scripts are launched by herdr
+keybindings, which do not inherit the shell you would export a variable in.
+
+### Never look for a tab labelled `harness`
+
+It is the single most likely way to get this wrong, and it fails silently in
+the expensive direction: with the split on there is no such tab, so code that
+hunts for one concludes the space has no harness and **creates a second
+agent** in a space that already had one. Find the harness by its AGENT:
+
+```bash
+herdr agent list      # name, kind, agent_status, cwd, pane_id -- pane_id is the answer
+```
+
+`herdr-handoff` already does this, which is why it keeps working unchanged.
+
+### Tab numbers are not stable across spaces
+
+With the split on, a NEW space has lazygit at `prefix+2`. Spaces that were
+retrofitted by moving an existing harness pane kept their original numbering,
+so lazygit is still `prefix+3` there. Do not tell the user a number; tell them
+the label.
+
+### Retrofitting a space that still has a harness tab
+
+`pane move` relocates the pane itself, so the running agent survives -- same
+process, same `terminal_id`, same `agent_session`. Nothing is resumed or
+restarted:
+
+```bash
+herdr pane move <harness pane> --tab <terminal tab> --split right \
+  --target-pane <terminal pane> --ratio 0.6 --no-focus
+```
+
+herdr closes the emptied harness tab itself (`closed_tab_id` in the result).
+Verify by comparing `agent_session.value` before and after: equal means the
+conversation survived.
+
+A space used to also get a gh-dash tab and a `hunk diff --watch` tab; both were
+dropped, so do not add them back by hand and do not tell the user to expect
+them. `gh-dash-session` is still installed, so offer it as a command to run
+when PRs are the actual question.
 
 If you are building a space by hand anyway, `workspace create`, `tab create`
 and `worktree create` all return `result.root_pane.pane_id` and
@@ -419,9 +471,22 @@ and `worktree create` all return `result.root_pane.pane_id` and
 
 ```bash
 herdr tab rename "$TAB1" terminal
+# harness: a split of tab 1, not a tab of its own
+HP=$(herdr pane split "$TAB1_PANE" --direction right --ratio 0.6 --cwd "$CHECKOUT" \
+     | jq -r .result.pane.pane_id)
+herdr agent start "$AGENT_NAME" --kind claude --pane "$HP" --timeout 90000 -- "$CONTEXT"
+# lazygit still gets its own tab
 TJ=$(herdr tab create --workspace "$WS" --cwd "$CHECKOUT" --label lazygit --no-focus)
-PANE=$(printf '%s' "$TJ" | jq -r .result.root_pane.pane_id)
-herdr pane run "$PANE" lazygit
+herdr pane run "$(printf '%s' "$TJ" | jq -r .result.root_pane.pane_id)" lazygit
+```
+
+Panes are resizable after the fact, and `--amount` is a DELTA on the ratio, not
+a target -- there is no absolute setter. Growing the left pane is
+`--direction right` (the divider moves right):
+
+```bash
+herdr pane resize --pane <left pane> --direction right --amount 0.1
+herdr pane zoom   --current --toggle        # prefix+z: either pane full-screen
 ```
 
 Use `pane run` rather than launching the tool as the pane's command: it types

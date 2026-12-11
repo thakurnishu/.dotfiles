@@ -105,7 +105,8 @@ width = "90%"
 height = "90%"
 description = "new project space"
 
-# prefix+shift+g: new branch -> git worktree -> space with terminal + lazygit.
+# prefix+shift+g: new branch -> git worktree -> space with a terminal tab
+# (shell 60% | harness 40%) plus a lazygit tab.
 # The branch-level sibling of prefix+n, which works at the repo level.
 [[keys.command]]
 key = "prefix+shift+g"

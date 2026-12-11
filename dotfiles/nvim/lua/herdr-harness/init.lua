@@ -23,6 +23,49 @@ local function warn(msg)
   vim.notify("herdr-harness: " .. msg, vim.log.levels.WARN)
 end
 
+-- "Is this pane sitting at a shell?" rather than "is this pane one of the
+-- harnesses we know?" -- the same test the tab path below uses, so a harness
+-- nobody has heard of still counts as running.
+local SHELLS = { zsh = true, bash = true, sh = true, fish = true }
+
+--- The harness as a PANE in nvim's own tab, for the split layout where
+--- herdr-space-layout puts terminal and harness side by side in one tab
+--- instead of giving the harness a tab of its own.
+---
+--- Two passes, and the order matters. A DETECTED agent is proof; a non-shell
+--- foreground process is only a guess, and would happily mistake a lazygit or
+--- a tail someone split off for the harness. So every sibling is checked for
+--- an agent before any of them is accepted on process name alone.
+function M.split_pane()
+  local siblings = herdr.siblings()
+  for _, pane in ipairs(siblings) do
+    if herdr.pane_agent(pane.pane_id) then
+      return pane
+    end
+  end
+  for _, pane in ipairs(siblings) do
+    local fg = herdr.foreground(pane.pane_id)
+    if fg and not SHELLS[fg] and fg ~= "nvim" then
+      return pane
+    end
+  end
+  return nil
+end
+
+--- Land in the harness, wherever it turned out to live. Focusing the TAB is
+--- right for the classic layout and a no-op in the split one -- nvim is
+--- already in that tab, so the cursor would never leave the editor.
+local function land_on(pane)
+  if not pane then
+    return
+  end
+  if pane.tab_id and pane.tab_id == herdr.tab_id() then
+    herdr.focus_pane(pane.pane_id)
+  elseif pane.tab_id then
+    herdr.focus_tab(pane.tab_id)
+  end
+end
+
 --- Find the harness pane, creating the tab or starting the harness if needed.
 --- Three situations, three different right answers -- the third is not
 --- hypothetical: herdr-space-layout lays a space out as terminal/harness/
@@ -35,7 +78,11 @@ function M.pane(opts)
     return nil
   end
 
-  local found = herdr.find_pane(M.config.tab_label)
+  -- Split layout first, tab second. Checking the tab first would be wrong in
+  -- a split space, not merely slower: find_pane looks for a tab LABELLED
+  -- "harness", there is none, and with create=true that spawns a brand new
+  -- harness tab -- a second agent in a space that already had one.
+  local found = M.split_pane() or herdr.find_pane(M.config.tab_label)
 
   if not found then
     if not opts.create then
@@ -53,10 +100,12 @@ function M.pane(opts)
   -- Tab is there but sitting at a shell: start the harness in it. Compare
   -- against the shell rather than looking for known agent names, so a harness
   -- we have never heard of still counts as running.
-  if opts.create then
+  -- Only for a pane found by TAB. A split-resolved pane passed the agent or
+  -- non-shell test above, so it is already running something -- running the
+  -- harness command into it would type over a live agent's prompt.
+  if opts.create and found.tab_id ~= herdr.tab_id() then
     local fg = herdr.foreground(found.pane_id)
-    local shells = { zsh = true, bash = true, sh = true, fish = true }
-    if fg == nil or shells[fg] then
+    if fg == nil or SHELLS[fg] then
       herdr.pane_run(found.pane_id, M.config.command)
     end
   end
@@ -66,10 +115,7 @@ end
 
 --- Focus the harness tab, starting one if this space has none.
 function M.focus()
-  local p = M.pane({ create = true })
-  if p and p.tab_id then
-    herdr.focus_tab(p.tab_id)
-  end
+  land_on(M.pane({ create = true }))
 end
 
 --- Send arbitrary text.
@@ -89,7 +135,7 @@ function M.send_text(text, opts)
     want_focus = M.config.focus_on_send
   end
   if want_focus then
-    herdr.focus_tab(p.tab_id)
+    land_on(p)
   end
   return true
 end
